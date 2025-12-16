@@ -21,6 +21,39 @@ function M.is_darwin()
     return os == "Darwin" or os == "darwin"
 end
 
+-- Find cmake executable (checks PATH, mise, and Homebrew locations)
+function M.find_cmake()
+    local cmd = require("cmd")
+
+    -- Check if cmake is in PATH
+    local which_result = cmd.exec("which cmake 2>/dev/null || echo ''"):gsub("%s+", "")
+    if which_result ~= "" then
+        return "cmake"
+    end
+
+    -- Check mise installation directory using find (handles nested structures like CMake.app)
+    local home = os.getenv("HOME")
+    local mise_cmake_dir = home .. "/.local/share/mise/installs/cmake"
+    local find_result = cmd.exec("find " .. mise_cmake_dir .. " -name cmake -type f -perm +111 2>/dev/null | head -1 || echo ''"):gsub("%s+$", "")
+    if find_result ~= "" then
+        return find_result
+    end
+
+    -- Check Homebrew locations
+    local brew_paths = {
+        "/opt/homebrew/bin/cmake",
+        "/usr/local/bin/cmake"
+    }
+    for _, path in ipairs(brew_paths) do
+        local test_result = cmd.exec("test -x " .. path .. " && echo yes || echo no"):gsub("%s+", "")
+        if test_result == "yes" then
+            return path
+        end
+    end
+
+    return nil
+end
+
 -- Delegate library versions and download URLs
 M.delegates = {
     {
@@ -30,52 +63,52 @@ M.delegates = {
         build_system = "zlib", -- zlib has a custom configure script
         configure_opts = {}
     },
-    -- {
-    --     name = "libpng",
-    --     version = "1.6.43",
-    --     url = "https://download.sourceforge.net/libpng/libpng-1.6.43.tar.gz",
-    --     configure_opts = {}
-    -- },
-    -- {
-    --     name = "jpeg",
-    --     version = "9f",
-    --     url = "https://www.ijg.org/files/jpegsrc.v9f.tar.gz",
-    --     dir_name = "jpeg-9f",
-    --     configure_opts = {}
-    -- },
-    -- {
-    --     name = "libtiff",
-    --     version = "4.6.0",
-    --     url = "https://download.osgeo.org/libtiff/tiff-4.6.0.tar.gz",
-    --     dir_name = "tiff-4.6.0",
-    --     configure_opts = {}
-    -- },
-    -- {
-    --     name = "libwebp",
-    --     version = "1.4.0",
-    --     url = "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.4.0.tar.gz",
-    --     configure_opts = {}
-    -- },
+    {
+        name = "libpng",
+        version = "1.6.43",
+        url = "https://download.sourceforge.net/libpng/libpng-1.6.43.tar.gz",
+        configure_opts = {}
+    },
+    {
+        name = "jpeg",
+        version = "9f",
+        url = "https://www.ijg.org/files/jpegsrc.v9f.tar.gz",
+        dir_name = "jpeg-9f",
+        configure_opts = {}
+    },
+    {
+        name = "libtiff",
+        version = "4.6.0",
+        url = "https://download.osgeo.org/libtiff/tiff-4.6.0.tar.gz",
+        dir_name = "tiff-4.6.0",
+        configure_opts = {}
+    },
+    {
+        name = "libwebp",
+        version = "1.4.0",
+        url = "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.4.0.tar.gz",
+        configure_opts = {}
+    },
     -- {
     --     name = "freetype",
     --     version = "2.13.2",
     --     url = "https://download.savannah.gnu.org/releases/freetype/freetype-2.13.2.tar.gz",
     --     configure_opts = { "--without-harfbuzz" }
     -- },
-    -- {
-    --     name = "libaom",
-    --     version = "3.9.1",
-    --     url = "https://storage.googleapis.com/aom-releases/libaom-3.9.1.tar.gz",
-    --     build_system = "cmake",
-    --     configure_opts = {}
-    -- },
-    -- {
-    --     name = "libavif",
-    --     version = "1.0.4",
-    --     url = "https://github.com/AOMediaCodec/libavif/archive/refs/tags/v1.0.4.tar.gz",
-    --     build_system = "cmake",
-    --     configure_opts = {}
-    -- }
+    {
+        name = "libaom",
+        version = "3.9.1",
+        url = "https://storage.googleapis.com/aom-releases/libaom-3.9.1.tar.gz",
+        build_system = "cmake",
+        configure_opts = {}
+    },
+    {
+        name = "libheif",
+        version = "1.19.5",
+        url = "https://github.com/strukturag/libheif/releases/download/v1.19.5/libheif-1.19.5.tar.gz",
+        build_system = "cmake",
+        configure_opts = {}
+    }
 }
 
 -- Build zlib (has a custom configure script)
@@ -131,12 +164,18 @@ function M.build_cmake_delegate(delegate, deps_path, prefix, nproc)
     local source_dir = deps_path .. "/" .. dir_name
     local build_dir = source_dir .. "/build"
 
+    -- Find cmake executable
+    local cmake = M.find_cmake()
+    if not cmake then
+        error("cmake is required to build " .. name .. ". Install via: mise install cmake@latest")
+    end
+
     -- Create build directory
     cmd.exec("mkdir -p " .. build_dir)
 
     -- Configure with CMake
     local cmake_cmd = string.format(
-        "cd %s && cmake .. " ..
+        "cd %s && %s .. " ..
         "-DCMAKE_INSTALL_PREFIX=%s " ..
         "-DCMAKE_BUILD_TYPE=Release " ..
         "-DBUILD_SHARED_LIBS=ON " ..
@@ -145,14 +184,19 @@ function M.build_cmake_delegate(delegate, deps_path, prefix, nproc)
         "-DCMAKE_CXX_FLAGS='-I%s/include' " ..
         "-DCMAKE_EXE_LINKER_FLAGS='-L%s/lib' " ..
         "-DCMAKE_SHARED_LINKER_FLAGS='-L%s/lib'",
-        build_dir, prefix, prefix, prefix, prefix, prefix, prefix
+        build_dir, cmake, prefix, prefix, prefix, prefix, prefix, prefix
     )
 
     -- Add specific CMake options for different libraries
     if name == "libaom" then
         cmake_cmd = cmake_cmd .. " -DENABLE_TESTS=0 -DENABLE_EXAMPLES=0"
-    elseif name == "libavif" then
-        cmake_cmd = cmake_cmd .. " -DAVIF_CODEC_AOM=ON -DAVIF_BUILD_APPS=OFF -DAVIF_BUILD_TESTS=OFF"
+    elseif name == "libheif" then
+        -- Enable AOM for AVIF support, disable HEIC codecs we don't have
+        cmake_cmd = cmake_cmd ..
+            " -DWITH_AOM_DECODER=ON -DWITH_AOM_ENCODER=ON" ..
+            " -DWITH_LIBDE265=OFF -DWITH_X265=OFF" ..
+            " -DWITH_DAV1D=OFF -DWITH_RAV1E=OFF -DWITH_SvtEnc=OFF" ..
+            " -DWITH_EXAMPLES=OFF -DBUILD_TESTING=OFF"
     end
 
     cmd.exec(cmake_cmd)
@@ -234,14 +278,14 @@ function M.get_imagemagick_configure_flags(install_path, deps_path)
         "--enable-shared",
         "--disable-static",
         "--with-zlib=yes",
+        "--with-png=yes",
+        "--with-jpeg=yes",
+        "--with-tiff=yes",
+        "--with-webp=yes",
+        "--with-heic=yes",
         -- Disable features we don't have libraries for yet
-        "--without-jpeg",
-        "--without-png",
-        "--without-tiff",
-        "--without-webp",
         "--without-freetype",
         "--without-jxl",
-        "--without-heic",
         "--without-raw",
         "--without-openjp2",
         "--without-lzma",

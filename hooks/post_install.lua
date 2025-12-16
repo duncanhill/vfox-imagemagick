@@ -77,10 +77,15 @@ function PLUGIN:PostInstall(ctx)
     cmd.exec(copy_libs_cmd)
 
     print("\n" .. string.rep("=", 72))
-    print("✓ ImageMagick successfully installed!")
+    print("ImageMagick successfully installed!")
     print(string.rep("=", 72))
     print("\nInstalled with support for:")
-    print("  • zlib compression")
+    print("  - PNG (libpng)")
+    print("  - JPEG (libjpeg)")
+    print("  - TIFF (libtiff)")
+    print("  - WebP (libwebp)")
+    print("  - HEIC/AVIF (libheif + libaom)")
+    print("  - zlib compression")
     print("\nRun 'magick --version' to verify the installation.")
 
     return {}
