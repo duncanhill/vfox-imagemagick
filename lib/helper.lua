@@ -16,7 +16,9 @@ function M.get_os()
 end
 
 function M.is_darwin()
-    return M.get_os() == "Darwin"
+    local os = M.get_os()
+    -- mise/vfox might use "darwin" (lowercase) or "Darwin"
+    return os == "Darwin" or os == "darwin"
 end
 
 -- Delegate library versions and download URLs
@@ -25,6 +27,7 @@ M.delegates = {
         name = "zlib",
         version = "1.3.1",
         url = "https://zlib.net/zlib-1.3.1.tar.gz",
+        build_system = "zlib", -- zlib has a custom configure script
         configure_opts = {}
     },
     -- {
@@ -75,6 +78,25 @@ M.delegates = {
     -- }
 }
 
+-- Build zlib (has a custom configure script)
+function M.build_zlib_delegate(delegate, deps_path, prefix, nproc)
+    local cmd = require("cmd")
+    local dir_name = delegate.dir_name or (delegate.name .. "-" .. delegate.version)
+    local source_dir = deps_path .. "/" .. dir_name
+
+    -- zlib's configure only supports --prefix (no --enable-shared/--disable-static)
+    local configure_cmd = string.format("cd %s && ./configure --prefix=%s", source_dir, prefix)
+    cmd.exec(configure_cmd)
+
+    -- Build
+    local make_cmd = "cd " .. source_dir .. " && make -j" .. nproc
+    cmd.exec(make_cmd)
+
+    -- Install
+    local install_cmd = "cd " .. source_dir .. " && make install"
+    cmd.exec(install_cmd)
+end
+
 -- Build a single delegate library using autotools
 function M.build_autotools_delegate(delegate, deps_path, prefix, nproc)
     local cmd = require("cmd")
@@ -90,24 +112,15 @@ function M.build_autotools_delegate(delegate, deps_path, prefix, nproc)
         source_dir, prefix, configure_opts, prefix, prefix
     )
 
-    local conf_result, conf_err = cmd.exec(configure_cmd)
-    if conf_err ~= nil and conf_err ~= "" and not conf_result then
-        error("Failed to configure " .. name .. ": " .. conf_err)
-    end
+    cmd.exec(configure_cmd)
 
     -- Build
     local make_cmd = "cd " .. source_dir .. " && make -j" .. nproc
-    local make_result, make_err = cmd.exec(make_cmd)
-    if make_err ~= nil and make_err ~= "" and not make_result then
-        error("Failed to build " .. name .. ": " .. make_err)
-    end
+    cmd.exec(make_cmd)
 
     -- Install
     local install_cmd = "cd " .. source_dir .. " && make install"
-    local inst_result, inst_err = cmd.exec(install_cmd)
-    if inst_err ~= nil and inst_err ~= "" and not inst_result then
-        error("Failed to install " .. name .. ": " .. inst_err)
-    end
+    cmd.exec(install_cmd)
 end
 
 -- Build a single delegate library using CMake
@@ -142,24 +155,15 @@ function M.build_cmake_delegate(delegate, deps_path, prefix, nproc)
         cmake_cmd = cmake_cmd .. " -DAVIF_CODEC_AOM=ON -DAVIF_BUILD_APPS=OFF -DAVIF_BUILD_TESTS=OFF"
     end
 
-    local conf_result, conf_err = cmd.exec(cmake_cmd)
-    if conf_err ~= nil and conf_err ~= "" and not conf_result then
-        error("Failed to configure " .. name .. " with CMake: " .. conf_err)
-    end
+    cmd.exec(cmake_cmd)
 
     -- Build
     local make_cmd = "cd " .. build_dir .. " && make -j" .. nproc
-    local make_result, make_err = cmd.exec(make_cmd)
-    if make_err ~= nil and make_err ~= "" and not make_result then
-        error("Failed to build " .. name .. ": " .. make_err)
-    end
+    cmd.exec(make_cmd)
 
     -- Install
     local install_cmd = "cd " .. build_dir .. " && make install"
-    local inst_result, inst_err = cmd.exec(install_cmd)
-    if inst_err ~= nil and inst_err ~= "" and not inst_result then
-        error("Failed to install " .. name .. ": " .. inst_err)
-    end
+    cmd.exec(install_cmd)
 end
 
 -- Build a single delegate library
@@ -174,17 +178,11 @@ function M.build_delegate(delegate, deps_path, nproc)
 
     -- Download
     local download_cmd = "cd " .. deps_path .. " && curl -L -o " .. name .. ".tar.gz '" .. url .. "'"
-    local dl_result, dl_err = cmd.exec(download_cmd)
-    if dl_err ~= nil and dl_err ~= "" and not dl_result then
-        error("Failed to download " .. name .. ": " .. dl_err)
-    end
+    cmd.exec(download_cmd)
 
     -- Extract
     local extract_cmd = "cd " .. deps_path .. " && tar xzf " .. name .. ".tar.gz"
-    local ex_result, ex_err = cmd.exec(extract_cmd)
-    if ex_err ~= nil and ex_err ~= "" and not ex_result then
-        error("Failed to extract " .. name .. ": " .. ex_err)
-    end
+    cmd.exec(extract_cmd)
 
     local prefix = deps_path .. "/install"
     local build_system = delegate.build_system or "autotools"
@@ -192,6 +190,8 @@ function M.build_delegate(delegate, deps_path, nproc)
     -- Build based on build system
     if build_system == "cmake" then
         M.build_cmake_delegate(delegate, deps_path, prefix, nproc)
+    elseif build_system == "zlib" then
+        M.build_zlib_delegate(delegate, deps_path, prefix, nproc)
     else
         M.build_autotools_delegate(delegate, deps_path, prefix, nproc)
     end
@@ -220,28 +220,37 @@ function M.get_imagemagick_configure_flags(install_path, deps_path)
 
     local deps_prefix = deps_path .. "/install"
 
+    -- PKG_CONFIG_LIBDIR must be set as an environment variable to prevent
+    -- configure from finding system-installed libraries
+    local env_prefix = 'PKG_CONFIG_LIBDIR="' .. deps_prefix .. '/lib/pkgconfig" '
+
     local configure_opts = {
         "CC=clang",
         "CXX=clang++",
         'CPPFLAGS="-I' .. deps_prefix .. '/include"',
         'LDFLAGS="-L' .. deps_prefix .. '/lib"',
-        'PKG_CONFIG_PATH="' .. deps_prefix .. '/lib/pkgconfig"',
         "--prefix=" .. install_path,
-        "--with-modules",
+        "--without-modules", -- modules require libltdl
         "--enable-shared",
         "--disable-static",
         "--with-zlib=yes",
-        "--with-jpeg=yes",
-        "--with-png=yes",
-        "--with-tiff=yes",
-        "--with-webp=yes",
-        "--with-freetype=yes",
-        "--with-avif=yes",
-        "--without-fontconfig", -- Would need more deps
+        -- Disable features we don't have libraries for yet
+        "--without-jpeg",
+        "--without-png",
+        "--without-tiff",
+        "--without-webp",
+        "--without-freetype",
+        "--without-jxl",
+        "--without-heic",
+        "--without-raw",
+        "--without-openjp2",
+        "--without-lzma",
+        "--without-bzlib",
+        "--without-fontconfig",
         "--without-x"
     }
 
-    return table.concat(configure_opts, " ")
+    return env_prefix .. table.concat(configure_opts, " ")
 end
 
 return M
